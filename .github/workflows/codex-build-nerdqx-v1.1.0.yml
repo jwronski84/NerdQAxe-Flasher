@@ -1,0 +1,65 @@
+name: Build custom NerdQX v1.1.0 1250MHz 1375mV
+
+on:
+  push:
+    branches:
+      - codex/nerdqx-v1.1.0-1250mhz-1375mv
+  workflow_dispatch: {}
+
+jobs:
+  build-nerdqx:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Check out build instructions
+        uses: actions/checkout@v4
+
+      - name: Fetch official v1.1.0 source
+        run: |
+          git clone --depth 1 --branch v1.1.0 --recurse-submodules https://github.com/shufps/ESP-Miner-NerdQAxePlus.git source
+          test "$(git -C source rev-parse HEAD)" = "0c6be082720c04103955b033ac239fe2daeef192"
+
+      - name: Apply and verify NerdQX limits
+        run: |
+          cp source/main/boards/nerdqaxeplus.cpp nerdqaxeplus-upstream.cpp
+          cp source/main/boards/nerdqaxeplus2.cpp nerdqaxeplus2-upstream.cpp
+          python3 ci/patch_nerdqx.py source
+          cmp nerdqaxeplus-upstream.cpp source/main/boards/nerdqaxeplus.cpp
+          cmp nerdqaxeplus2-upstream.cpp source/main/boards/nerdqaxeplus2.cpp
+          git -C source diff --check
+          git -C source diff -- main/boards/nerdqx.cpp
+
+      - name: Insert official release metadata
+        run: |
+          sed -i 's/__COMMIT__/0c6be08/g; s/__VERSION__/v1.1.0/g' source/main/http_server/axe-os/src/app/app.module.ts
+          for language in de en es fr it pl ro da zh-CN; do mv "source/main/http_server/axe-os/src/assets/i18n/${language}.json" "source/main/http_server/axe-os/src/assets/i18n/${language}.0c6be08.json"; done
+
+      - name: Configure ESP32-S3 target
+        run: docker run --rm --user root -e BOARD=NERDQX -v "$PWD/source:/home/builder/project" shufps/esp-idf-builder:0.0.1 idf.py set-target esp32s3
+
+      - name: Compile NerdQX firmware
+        run: docker run --rm --user root -e BOARD=NERDQX -v "$PWD/source:/home/builder/project" shufps/esp-idf-builder:0.0.1 idf.py -D PROJECT_VER=v1.1.0 build
+
+      - name: Merge factory image
+        run: docker run --rm --user root -v "$PWD/source:/home/builder/project" shufps/esp-idf-builder:0.0.1 esptool.py --chip esp32s3 merge_bin --flash_mode dio --flash_size 16MB --flash_freq 80m 0x0 build/bootloader/bootloader.bin 0x8000 build/partition_table/partition-table.bin 0x10000 build/esp-miner.bin 0x410000 build/www.bin 0xf10000 build/ota_data_initial.bin -o 'esp-miner-factory-NerdQX-v1.1.0.bin'
+
+      - name: Validate artifacts
+        run: |
+          cp source/build/esp-miner.bin source/esp-miner-NerdQX.bin
+          test -s source/esp-miner-factory-NerdQX-v1.1.0.bin
+          test -s source/esp-miner-NerdQX.bin
+          test "$(stat -c %s source/build/www.bin)" -eq 3145728
+          sha256sum source/esp-miner-factory-NerdQX-v1.1.0.bin source/esp-miner-NerdQX.bin source/build/www.bin > source/SHA256SUMS-NerdQX.txt
+
+      - name: Upload NerdQX firmware
+        uses: actions/upload-artifact@v4
+        with:
+          name: NerdQX-v1.1.0-1250MHz-1375mV
+          if-no-files-found: error
+          retention-days: 7
+          path: |
+            source/esp-miner-factory-NerdQX-v1.1.0.bin
+            source/esp-miner-NerdQX.bin
+            source/build/www.bin
+            source/SHA256SUMS-NerdQX.txt
