@@ -4,9 +4,7 @@ on:
   push:
     branches:
       - codex/nerdqaxepp-v1.1.0-1000mhz-1350mv
-    paths:
-      - .github/workflows/codex-build-nerdqaxepp-v1.1.0.yml
-  workflow_dispatch:
+  workflow_dispatch: {}
 
 jobs:
   build-nerdqaxepp:
@@ -14,89 +12,43 @@ jobs:
     timeout-minutes: 45
 
     steps:
+      - name: Check out build instructions
+        uses: actions/checkout@v4
+
       - name: Fetch official v1.1.0 source
         run: |
-          git clone --depth 1 --branch v1.1.0 --recurse-submodules             https://github.com/shufps/ESP-Miner-NerdQAxePlus.git source
+          git clone --depth 1 --branch v1.1.0 --recurse-submodules https://github.com/shufps/ESP-Miner-NerdQAxePlus.git source
           test "$(git -C source rev-parse HEAD)" = "0c6be082720c04103955b033ac239fe2daeef192"
 
-      - name: Apply NerdQAxe++ limits only
+      - name: Apply and verify NerdQAxe++ limits
         run: |
-          python3 <<'PY'
-          from pathlib import Path
-
-          path = Path("source/main/boards/nerdqaxeplus2.cpp")
-          text = path.read_text(encoding="utf-8")
-
-          old_base = """    m_asicFrequencies = {500, 515, 525, 550, 575, 590, 600};
-    m_asicVoltages = {1120, 1130, 1140, 1150, 1160, 1170, 1180, 1190, 1200};
-    m_defaultAsicFrequency = m_asicFrequency = 600;
-    m_defaultAsicVoltageMillis = m_asicVoltageMillis = 1150; // default voltage
-    m_absMaxAsicFrequency = 800;
-    m_absMaxAsicVoltageMillis = 1400;"""
-
-          new_base = """    m_asicFrequencies = {500, 515, 525, 550, 575, 590, 600, 625, 650, 675, 700, 725,
-                         750, 775, 800, 825, 850, 875, 900, 925, 950, 975, 1000};
-    m_asicVoltages = {1120, 1130, 1140, 1150, 1160, 1170, 1180, 1190, 1200, 1210,
-                      1220, 1230, 1240, 1250, 1260, 1270, 1280, 1290, 1300, 1310,
-                      1320, 1330, 1340, 1350};
-    m_defaultAsicFrequency = m_asicFrequency = 600;
-    m_defaultAsicVoltageMillis = m_asicVoltageMillis = 1150; // default voltage
-    m_absMaxAsicFrequency = 1000;
-    m_absMaxAsicVoltageMillis = 1350;"""
-
-          old_rev7 = """    m_asicVoltages = {1120, 1130, 1140, 1150, 1160, 1170, 1180, 1190, 1200, 1210,
-                      1220, 1230, 1240, 1250, 1260, 1270, 1280, 1290, 1300};"""
-
-          new_rev7 = """    m_asicVoltages = {1120, 1130, 1140, 1150, 1160, 1170, 1180, 1190, 1200, 1210,
-                      1220, 1230, 1240, 1250, 1260, 1270, 1280, 1290, 1300, 1310,
-                      1320, 1330, 1340, 1350};"""
-
-          if text.count(old_base) != 1:
-              raise SystemExit("Base NerdQAxe++ source did not match the audited v1.1.0 block")
-          if text.count(old_rev7) != 1:
-              raise SystemExit("Rev7 NerdQAxe++ source did not match the audited v1.1.0 block")
-
-          text = text.replace(old_base, new_base, 1).replace(old_rev7, new_rev7, 1)
-          path.write_text(text, encoding="utf-8")
-
-          plus = Path("source/main/boards/nerdqaxeplus.cpp")
-          original_plus = plus.read_bytes()
-          if b'm_deviceModel = "NerdQAxe+"' not in original_plus:
-              raise SystemExit("Unexpected NerdQAxe+ source")
-          PY
-
-          grep -q 'm_deviceModel = "NerdQAxe++"' source/main/boards/nerdqaxeplus2.cpp
-          grep -q 'm_asicModel = "BM1370"' source/main/boards/nerdqaxeplus2.cpp
-          test "$(grep -c 'm_absMaxAsicFrequency = 1000' source/main/boards/nerdqaxeplus2.cpp)" -eq 2
-          test "$(grep -c 'm_absMaxAsicVoltageMillis = 1350' source/main/boards/nerdqaxeplus2.cpp)" -eq 1
+          cp source/main/boards/nerdqaxeplus.cpp nerdqaxeplus-upstream.cpp
+          python3 ci/patch_nerdqaxepp.py source
+          cmp nerdqaxeplus-upstream.cpp source/main/boards/nerdqaxeplus.cpp
           git -C source diff --check
           git -C source diff -- main/boards/nerdqaxeplus2.cpp
 
       - name: Insert official release metadata
         run: |
-          sed -i 's/__COMMIT__/0c6be08/g; s/__VERSION__/v1.1.0/g'             source/main/http_server/axe-os/src/app/app.module.ts
-          for language in de en es fr it pl ro da zh-CN; do
-            mv "source/main/http_server/axe-os/src/assets/i18n/${language}.json"                "source/main/http_server/axe-os/src/assets/i18n/${language}.0c6be08.json"
-          done
+          sed -i 's/__COMMIT__/0c6be08/g; s/__VERSION__/v1.1.0/g' source/main/http_server/axe-os/src/app/app.module.ts
+          for language in de en es fr it pl ro da zh-CN; do mv "source/main/http_server/axe-os/src/assets/i18n/${language}.json" "source/main/http_server/axe-os/src/assets/i18n/${language}.0c6be08.json"; done
 
       - name: Configure ESP32-S3 target
-        run: |
-          docker run --rm --user root             -e BOARD=NERDQAXEPLUS2             -v "$PWD/source:/home/builder/project"             shufps/esp-idf-builder:0.0.1             idf.py set-target esp32s3
+        run: docker run --rm --user root -e BOARD=NERDQAXEPLUS2 -v "$PWD/source:/home/builder/project" shufps/esp-idf-builder:0.0.1 idf.py set-target esp32s3
 
       - name: Compile NerdQAxe++ firmware
-        run: |
-          docker run --rm --user root             -e BOARD=NERDQAXEPLUS2             -v "$PWD/source:/home/builder/project"             shufps/esp-idf-builder:0.0.1             idf.py -D PROJECT_VER=v1.1.0 build
+        run: docker run --rm --user root -e BOARD=NERDQAXEPLUS2 -v "$PWD/source:/home/builder/project" shufps/esp-idf-builder:0.0.1 idf.py -D PROJECT_VER=v1.1.0 build
 
-      - name: Merge and validate artifacts
-        run: |
-          docker run --rm --user root             -v "$PWD/source:/home/builder/project"             shufps/esp-idf-builder:0.0.1             esptool.py --chip esp32s3 merge_bin               --flash_mode dio --flash_size 16MB --flash_freq 80m               0x0 build/bootloader/bootloader.bin               0x8000 build/partition_table/partition-table.bin               0x10000 build/esp-miner.bin               0x410000 build/www.bin               0xf10000 build/ota_data_initial.bin               -o 'esp-miner-factory-NerdQAxe++-v1.1.0.bin'
+      - name: Merge factory image
+        run: docker run --rm --user root -v "$PWD/source:/home/builder/project" shufps/esp-idf-builder:0.0.1 esptool.py --chip esp32s3 merge_bin --flash_mode dio --flash_size 16MB --flash_freq 80m 0x0 build/bootloader/bootloader.bin 0x8000 build/partition_table/partition-table.bin 0x10000 build/esp-miner.bin 0x410000 build/www.bin 0xf10000 build/ota_data_initial.bin -o 'esp-miner-factory-NerdQAxe++-v1.1.0.bin'
 
+      - name: Validate artifacts
+        run: |
           cp source/build/esp-miner.bin 'source/esp-miner-NerdQAxe++-v1.1.0.bin'
           test -s 'source/esp-miner-factory-NerdQAxe++-v1.1.0.bin'
           test -s 'source/esp-miner-NerdQAxe++-v1.1.0.bin'
           test "$(stat -c %s source/build/www.bin)" -eq 3145728
-
-          sha256sum             'source/esp-miner-factory-NerdQAxe++-v1.1.0.bin'             'source/esp-miner-NerdQAxe++-v1.1.0.bin'             source/build/www.bin             > source/SHA256SUMS-NerdQAxe++.txt
+          sha256sum 'source/esp-miner-factory-NerdQAxe++-v1.1.0.bin' 'source/esp-miner-NerdQAxe++-v1.1.0.bin' source/build/www.bin > 'source/SHA256SUMS-NerdQAxe++.txt'
 
       - name: Upload NerdQAxe++ firmware
         uses: actions/upload-artifact@v4
